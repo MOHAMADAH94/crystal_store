@@ -6,6 +6,7 @@ from .views import (
     APIKeyViewSet, ExternalStoreViewSet, AgentViewSet, register, login, external_order,
     get_exchange_rate, set_pin, verify_pin, update_pin, check_pin_status
 )
+from .fourreply_hooks import fourreply_order_webhook, fourreply_player_check
 from .admin_views import (
     AdminCategoryViewSet, AdminProductViewSet, AdminPackageViewSet,
     AdminOrderViewSet, AdminOrderDetailsViewSet, AdminUserViewSet,
@@ -53,5 +54,8 @@ urlpatterns = [
     path('pin/verify/', verify_pin, name='verify-pin'),
     path('pin/update/', update_pin, name='update-pin'),
     path('pin/check/', check_pin_status, name='check-pin-status'),
+    # 4reply
+    path('hook/order/', fourreply_order_webhook, name='fourreply-order-webhook'),
+    path('player-check/', fourreply_player_check, name='fourreply-player-check'),
 ]
 

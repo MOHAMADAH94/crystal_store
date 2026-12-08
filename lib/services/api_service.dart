@@ -89,7 +89,7 @@ class ApiService {
         ApiConfig.candidateSiteUrls.contains(savedSiteUrl)) {
       ApiConfig.setActiveSiteUrl(savedSiteUrl);
     } else {
-      // ابدأ دائماً بالنطاق بدون www — أكثر استقراراً على المحاكي
+      // ابدأ بنطاق الإنتاج (أو المحلي في وضع التطوير فقط)
       ApiConfig.setActiveSiteUrl(ApiConfig.candidateSiteUrls.first);
     }
     _dio.options.baseUrl = ApiConfig.baseUrl;

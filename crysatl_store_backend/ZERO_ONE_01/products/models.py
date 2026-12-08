@@ -57,6 +57,15 @@ class Product(models.Model):
 
 
 class Package(models.Model):
+    PROVIDER_NONE = ''
+    PROVIDER_FOURREPLY = 'fourreply'
+    PROVIDER_SW_GAMES = 'sw_games'
+    PROVIDER_CHOICES = [
+        (PROVIDER_NONE, 'بدون مزود'),
+        (PROVIDER_FOURREPLY, '4reply (ببجي / فري فاير)'),
+        (PROVIDER_SW_GAMES, 'SW-Games'),
+    ]
+
     product = models.ForeignKey(Product, related_name='packages', on_delete=models.CASCADE, verbose_name='المنتج')
     name = models.CharField(max_length=100, verbose_name='الاسم')
     description = models.TextField(blank=True, verbose_name='الوصف')
@@ -65,7 +74,22 @@ class Package(models.Model):
     image = models.ImageField(upload_to='photos/package_images', blank=True, null=True, verbose_name='الصورة')
     is_active = models.BooleanField(default=True, verbose_name='نشط')
     is_custom = models.BooleanField(default=False, verbose_name='باقة مخصصة')
-    denomination_id = models.IntegerField(blank=True, null=True, verbose_name='معرف الفئة')
+    denomination_id = models.IntegerField(blank=True, null=True, verbose_name='معرف SW-Games')
+    provider = models.CharField(
+        max_length=20,
+        choices=PROVIDER_CHOICES,
+        default=PROVIDER_FOURREPLY,
+        blank=True,
+        verbose_name='مزود الشحن',
+        help_text='للباقات التي تُشحن عبر 4reply اختر 4reply',
+    )
+    provider_product_id = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+        verbose_name='معرف منتج المزود',
+        help_text='مثال 4reply: uc:uc-60 أو freefire:28',
+    )
     
     class Meta:
         ordering = ['-id']
@@ -74,6 +98,18 @@ class Package(models.Model):
 
     def __str__(self):
         return self.name
+
+    def uses_fourreply(self):
+        return (
+            self.provider == self.PROVIDER_FOURREPLY
+            and bool(self.provider_product_id)
+        )
+
+    def uses_sw_games(self):
+        return (
+            self.provider == self.PROVIDER_SW_GAMES
+            and self.denomination_id is not None
+        )
     
 
 

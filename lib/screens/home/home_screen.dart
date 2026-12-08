@@ -1,12 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../../providers/auth_provider.dart';
 import '../../providers/product_provider.dart';
 import '../../widgets/app_drawer.dart';
 import '../../widgets/optimized_image.dart';
 import '../../models/product_model.dart';
-import '../../utils/profit_rates.dart';
-import '../products/package_order_screen.dart';
+import '../products/product_detail_screen.dart';
 import '../orders/orders_screen.dart';
 import '../profile/profile_screen.dart';
 import '../profile/balance_history_screen.dart';
@@ -26,7 +24,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int _selectedIndex = 0;
 
   final List<Widget> _screens = [
-    const PackagesHomeScreen(), // 0: الباقات
+    const ProductsHomeScreen(), // 0: المنتجات
     const SizedBox.shrink(), // 1: محجوز
     const OrdersScreen(), // 2: طلباتي
     const BalanceHistoryScreen(), // 3: رصيدي
@@ -42,7 +40,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      Provider.of<ProductProvider>(context, listen: false).loadPackages();
+      Provider.of<ProductProvider>(context, listen: false).loadProducts();
     });
   }
 
@@ -105,9 +103,9 @@ class _HomeScreenState extends State<HomeScreen> {
             unselectedLabelStyle: const TextStyle(fontSize: 11),
             items: const [
               BottomNavigationBarItem(
-                icon: Icon(Icons.inventory_2_rounded),
-                activeIcon: Icon(Icons.inventory_2_rounded),
-                label: 'الباقات',
+                icon: Icon(Icons.sports_esports_rounded),
+                activeIcon: Icon(Icons.sports_esports_rounded),
+                label: 'المنتجات',
               ),
               BottomNavigationBarItem(
                 icon: Icon(Icons.receipt_long_rounded),
@@ -132,14 +130,14 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-/// الشاشة الرئيسية: الباقات فقط — باقة واحدة بالسطر بحجم كبير
-class PackagesHomeScreen extends StatelessWidget {
-  const PackagesHomeScreen({super.key});
+/// أولاً المنتجات (منتجان بالصف)، ثم الباقات داخل صفحة المنتج
+class ProductsHomeScreen extends StatelessWidget {
+  const ProductsHomeScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return Consumer2<ProductProvider, AuthProvider>(
-      builder: (context, productProvider, authProvider, _) {
+    return Consumer<ProductProvider>(
+      builder: (context, productProvider, _) {
         return Scaffold(
           endDrawer: const AppDrawer(),
           appBar: AppBar(
@@ -150,25 +148,21 @@ class PackagesHomeScreen extends StatelessWidget {
                 onPressed: () => Scaffold.of(context).openEndDrawer(),
               ),
             ],
-            title: const Text('الباقات'),
+            title: const Text('المنتجات'),
           ),
-          body: _buildBody(context, productProvider, authProvider),
+          body: _buildBody(context, productProvider),
         );
       },
     );
   }
 
-  Widget _buildBody(
-    BuildContext context,
-    ProductProvider productProvider,
-    AuthProvider authProvider,
-  ) {
-    if (productProvider.isLoadingPackages && productProvider.packages.isEmpty) {
+  Widget _buildBody(BuildContext context, ProductProvider productProvider) {
+    if (productProvider.isLoadingProducts && productProvider.products.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
 
-    if (productProvider.packagesError != null &&
-        productProvider.packages.isEmpty) {
+    if (productProvider.productsError != null &&
+        productProvider.products.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -176,12 +170,12 @@ class PackagesHomeScreen extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Text(
-                'خطأ: ${productProvider.packagesError}',
+                'خطأ: ${productProvider.productsError}',
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 16),
               ElevatedButton(
-                onPressed: () => productProvider.loadPackages(),
+                onPressed: () => productProvider.loadProducts(),
                 child: const Text('إعادة المحاولة'),
               ),
             ],
@@ -190,214 +184,131 @@ class PackagesHomeScreen extends StatelessWidget {
       );
     }
 
-    if (productProvider.packages.isEmpty) {
-      return const Center(child: Text('لا توجد باقات'));
+    final products =
+        productProvider.products.where((product) => product.isActive).toList();
+
+    if (products.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: () => productProvider.loadProducts(),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: const [
+            SizedBox(height: 200),
+            Center(child: Text('لا توجد منتجات')),
+          ],
+        ),
+      );
     }
 
     return RefreshIndicator(
-      onRefresh: () => productProvider.loadPackages(),
-      child: ListView.separated(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-        itemCount: productProvider.packages.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 16),
+      onRefresh: () => productProvider.loadProducts(),
+      child: GridView.builder(
+        padding: const EdgeInsets.fromLTRB(12, 16, 12, 24),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          crossAxisSpacing: 12,
+          mainAxisSpacing: 12,
+          childAspectRatio: 0.78,
+        ),
+        itemCount: products.length,
         itemBuilder: (context, index) {
-          final package = productProvider.packages[index];
-          return _LargePackageCard(
-            package: package,
-            authProvider: authProvider,
-          );
+          return _ProductCard(product: products[index]);
         },
       ),
     );
   }
 }
 
-class _LargePackageCard extends StatelessWidget {
-  final PackageModel package;
-  final AuthProvider authProvider;
+class _ProductCard extends StatelessWidget {
+  final ProductModel product;
 
-  const _LargePackageCard({
-    required this.package,
-    required this.authProvider,
-  });
-
-  double get _displayPrice {
-    final profile = authProvider.userProfile;
-    // للباقات المخصصة نعرض سعر الوحدة × 1 كمرجع؛ الكمية تُحدد عند الطلب
-    final qty = package.isCustom ? 1.0 : package.quantity.toDouble();
-    return ProfitRates.calculateFinalPrice(
-      isCustom: package.isCustom,
-      coinsPrice: package.product.coinsPrice,
-      quantity: qty,
-      packagePrice: package.price,
-      level: profile?.level,
-      currency: profile?.currency,
-      exchangeRate: authProvider.exchangeRate,
-    );
-  }
-
-  String get _currencyLabel {
-    final currency = authProvider.userProfile?.currency ?? 'USD';
-    return currency == 'SYP' ? 'SYP' : 'USD';
-  }
+  const _ProductCard({required this.product});
 
   @override
   Widget build(BuildContext context) {
-    final price = _displayPrice;
-
     return Card(
       elevation: 4,
+      margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: InkWell(
         onTap: () {
           Navigator.of(context).push(
             MaterialPageRoute(
-              builder: (_) => PackageOrderScreen(package: package),
+              builder: (_) => ProductDetailScreen(product: product),
             ),
           );
         },
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // الصورة في الأعلى
-            AspectRatio(
-              aspectRatio: 16 / 10,
-              child: package.imageUrl != null
+            Expanded(
+              flex: 5,
+              child: product.imageUrl != null
                   ? OptimizedImage(
-                      imageUrl: package.imageUrl!,
+                      imageUrl: product.imageUrl!,
                       fit: BoxFit.cover,
                       placeholderColor: const Color(0xFF8B5CF6).withOpacity(0.2),
-                      errorWidget: Container(
-                        color: const Color(0xFF8B5CF6),
-                        child: const Center(
-                          child: Icon(
-                            Icons.inventory_2_rounded,
-                            size: 80,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
+                      errorWidget: _fallback(),
                     )
-                  : Container(
-                      color: const Color(0xFF8B5CF6),
-                      child: const Center(
-                        child: Icon(
-                          Icons.inventory_2_rounded,
-                          size: 80,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
+                  : _fallback(),
             ),
-            // الاسم + التفاصيل + الزر
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
-              color: Colors.white,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    package.name,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Color(0xFF1F2937),
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
-                      height: 1.25,
-                    ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  if ((package.description ?? '').isNotEmpty) ...[
-                    const SizedBox(height: 8),
+            Expanded(
+              flex: 3,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
+                child: Column(
+                  children: [
                     Text(
-                      package.description!,
+                      product.name,
                       textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.grey[700],
-                        fontSize: 14,
-                        height: 1.35,
+                      style: const TextStyle(
+                        color: Color(0xFF1F2937),
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        height: 1.2,
                       ),
-                      maxLines: 3,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
-                  ],
-                  const SizedBox(height: 12),
-                  if (package.isCustom)
-                    Text(
-                      'سعر الوحدة: ${price.toStringAsFixed(4)} $_currencyLabel',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Color(0xFF7C3AED),
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
+                    const Spacer(),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF7C3AED),
+                        borderRadius: BorderRadius.circular(10),
                       ),
-                    )
-                  else if (price > 0)
-                    Text(
-                      'السعر: ${price.toStringAsFixed(4)} $_currencyLabel',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Color(0xFF7C3AED),
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  if (!package.isCustom && package.quantity > 0) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      'الكمية: ${package.quantity}',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.grey[600],
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                  SizedBox(
-                    height: 52,
-                    child: ElevatedButton(
-                      onPressed: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) =>
-                                PackageOrderScreen(package: package),
-                          ),
-                        );
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF7C3AED),
-                        foregroundColor: Colors.white,
-                        disabledForegroundColor: Colors.white70,
-                        elevation: 2,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        textStyle: const TextStyle(
-                          fontFamily: 'AlinmaSans',
-                          fontWeight: FontWeight.w800,
-                          fontSize: 18,
-                          letterSpacing: 0.3,
-                        ),
-                      ),
-                      child: const Text(
-                        'شراء الآن',
-                        style: TextStyle(
+                      child: Text(
+                        product.packagesCount > 0
+                            ? 'عرض الباقات (${product.packagesCount})'
+                            : 'عرض الباقات',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
                           color: Colors.white,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
                         ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _fallback() {
+    return Container(
+      color: const Color(0xFF8B5CF6),
+      child: const Center(
+        child: Icon(
+          Icons.sports_esports_rounded,
+          size: 48,
+          color: Colors.white,
         ),
       ),
     );

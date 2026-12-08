@@ -1,8 +1,14 @@
+import 'package:flutter/foundation.dart';
+
 class ApiConfig {
-  /// عناوين بديلة — الأول بدون www لأنه أكثر استقراراً على DNS المحاكي
+  /// الإنتاج أولاً. المحلي يظهر فقط في وضع التطوير.
   static const List<String> candidateSiteUrls = [
     'https://crystal4card.com',
     'https://www.crystal4card.com',
+    if (kDebugMode) ...[
+      'http://127.0.0.1:8000',
+      'http://localhost:8000',
+    ],
   ];
 
   static const String _knownHostWww = 'https://www.crystal4card.com';

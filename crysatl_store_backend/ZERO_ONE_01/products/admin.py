@@ -34,9 +34,29 @@ class ProductAdmin(admin.ModelAdmin):
     readonly_fields = ('created_at',)  
 
 class PackageAdmin(admin.ModelAdmin):
-    list_display = ('name','price', 'product', 'is_active',)  
-    list_filter = ('product__category','is_active', 'product', )  # 👈 أضفنا product__category
-    search_fields = ('name', 'description')  
+    list_display = (
+        'name',
+        'price',
+        'product',
+        'provider',
+        'provider_product_id',
+        'is_active',
+    )
+    list_filter = ('provider', 'product__category', 'is_active', 'product')
+    search_fields = ('name', 'description', 'provider_product_id')
+    list_editable = ('provider', 'provider_product_id', 'is_active')
+    fieldsets = (
+        ('معلومات الباقة', {
+            'fields': ('product', 'name', 'description', 'quantity', 'price', 'image', 'is_active', 'is_custom'),
+        }),
+        ('ربط مزود الشحن (4reply)', {
+            'fields': ('provider', 'provider_product_id', 'denomination_id'),
+            'description': (
+                'لـ 4reply ضع المزود = 4reply ومعرف المنتج مثل: uc:uc-60 أو freefire:28. '
+                'denomination_id يبقى لـ SW-Games فقط.'
+            ),
+        }),
+    )
  
 
 class AgentAdmin(admin.ModelAdmin):

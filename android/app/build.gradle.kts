@@ -8,7 +8,7 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-android {
+extensions.configure<com.android.build.api.dsl.ApplicationExtension> {
     // Load keystore properties if present (check app/key.properties then ../key.properties)
     val keystorePropertiesFile = file("key.properties").let { if (it.exists()) it else file("../key.properties") }
     val keystoreProperties = Properties()
@@ -17,16 +17,12 @@ android {
     }
     namespace = "com.example.my_app"
     compileSdk = flutter.compileSdkVersion
-    // ndkVersion = flutter.ndkVersion  // Commented out - NDK not required for this app
+    // Use an NDK that is already installed so Gradle does not try to download a new one
+    ndkVersion = "27.3.13750724"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
-    }
-
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_11.toString()
-        freeCompilerArgs = listOf("-Xno-param-assertions", "-Xno-call-assertions", "-Xno-receiver-assertions")
     }
 
     defaultConfig {
@@ -41,8 +37,8 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            if (keystorePropertiesFile.exists()) {
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
                 // Resolve storeFile relative to app/ first, then fall back to parent android/ folder
                 val storeFileProp = keystoreProperties.getProperty("storeFile")
                 val candidate = file(storeFileProp)
@@ -56,14 +52,18 @@ android {
 
     buildTypes {
         release {
-            // Use release signing config if provided, otherwise fall back to debug signing.
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // توقيع release إن وُجد key.properties، وإلا debug للتوزيع الداخلي
+            signingConfig = if (keystorePropertiesFile.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             // Disable code shrinking temporarily to avoid R8/Metaspace OOM during build
             // (can be re-enabled once build environment memory issues are resolved)
             isMinifyEnabled = false
             isShrinkResources = false
             // Keep proguard files configured in case minification is re-enabled
-            proguardFiles(getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 
@@ -72,6 +72,17 @@ android {
     lint {
         checkReleaseBuilds = false
         abortOnError = false
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+        freeCompilerArgs.addAll(
+            "-Xno-param-assertions",
+            "-Xno-call-assertions",
+            "-Xno-receiver-assertions",
+        )
     }
 }
 

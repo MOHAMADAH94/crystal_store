@@ -255,6 +255,29 @@ def update_order_status_from_api(order_detail):
     
     if not order_detail or not order_detail.external_order_id:
         return False
+
+    package = getattr(order_detail, 'Package', None)
+    if package is not None and package.uses_fourreply():
+        from orders.fourreply import FourReplyError, apply_fourreply_result, get_order
+
+        try:
+            logger.info(
+                '[UPDATE ORDER STATUS] 4reply order detail #%s external_id=%s',
+                order_detail.id,
+                order_detail.external_order_id,
+            )
+        except Exception:
+            pass
+
+        try:
+            order_data = get_order(order_detail.external_order_id)
+        except FourReplyError as exc:
+            logger.warning('[UPDATE ORDER STATUS] 4reply get_order failed: %s', exc)
+            return False
+
+        old_status = order_detail.status
+        apply_fourreply_result(order_detail, order_data)
+        return order_detail.status != old_status
     
     try:
         logger.info(f"[UPDATE ORDER STATUS] Updating order detail #{order_detail.id} with external_order_id: {order_detail.external_order_id}")
@@ -329,10 +352,9 @@ def update_order_status_from_api(order_detail):
 # --- إعادة محاولة إرسال الطلب للـ API (يُستخدم من الـ Admin) ---
 def retry_api(order_detail):
     """
-    يعيد إرسال OrderDetails معين للـ SW-Games API.
+    يعيد إرسال OrderDetails للمزود (4reply أو SW-Games).
     يرجع (True, message) عند النجاح وإبقاء الحالة محدثة،
     أو (False, message) عند الفشل.
-    يَستخدم UUID جديد لتجنب التكرار.
     """
     import logging
     logger = logging.getLogger(__name__)
@@ -340,8 +362,22 @@ def retry_api(order_detail):
     if not order_detail:
         return False, "تفاصيل الطلب غير موجودة"
 
-    if not getattr(order_detail.Package, 'denomination_id', None):
-        return False, "هذه الباقة لا تحتوي على معرف API (denomination_id)"
+    package = order_detail.Package
+    if package.uses_fourreply():
+        from orders.fulfillment import fulfill_order_detail
+        # طلب جديد بـ UUID جديد عند إعادة المحاولة
+        order_detail.external_order_id = None
+        order_detail.save(update_fields=['external_order_id'])
+        result = fulfill_order_detail(order_detail)
+        status_now = result.get('status') or order_detail.status
+        if status_now == 'done':
+            return True, order_detail.response or 'تم التنفيذ بنجاح عبر 4reply'
+        if status_now == 'pending':
+            return True, order_detail.response or 'الطلب قيد المعالجة عبر 4reply'
+        return False, order_detail.response or 'فشل التنفيذ عبر 4reply'
+
+    if not getattr(package, 'denomination_id', None):
+        return False, "هذه الباقة لا تحتوي على معرف مزود (provider_product_id أو denomination_id)"
 
     try:
         logger.info(f"[RETRY API] Retrying order detail #{order_detail.id} - Product ID: {order_detail.Package.denomination_id}, Qty: {order_detail.quantity}, Player ID: {order_detail.gamer_id}")
@@ -603,8 +639,11 @@ def add_to_cart(request, pack_id):
                 status='pending'
             )
 
-            # إرسال الطلب مباشرة إلى API (قبل الدفع)
-            if pack.denomination_id:
+            # 4reply يُنفَّذ بعد الدفع فقط. SW-Games يبقى كما هو (إرسال مبكر إن وُجد denomination_id)
+            if pack.uses_fourreply():
+                order_detail.response = 'بانتظار الدفع ثم التنفيذ عبر 4reply'[:225]
+                order_detail.save(update_fields=['response'])
+            elif pack.denomination_id:
                 from orders.views import check_order_status
                 import uuid
                 import logging
@@ -878,136 +917,26 @@ def payment(request):
                 for detail in order_details:
                     detail.final_price = detail.price  # السعر المحفوظ هو نفسه السعر النهائي
                     
-                    # إذا كان الطلب قد أُرسل مسبقاً إلى API، نحدث حالته فقط
-                    if detail.external_order_id:
-                        # تحديث الحالة من API
+                    # تنفيذ عبر 4reply / SW-Games أو تحديث حالة سابقة
+                    if detail.external_order_id and detail.Package.uses_sw_games():
                         update_order_status_from_api(detail)
-                    elif detail.Package.denomination_id:
-                        from orders.views import check_order_status
-                        import uuid
+                    elif detail.Package.uses_fourreply() or detail.Package.denomination_id:
+                        from orders.fulfillment import fulfill_order_detail
                         import logging
                         logger = logging.getLogger(__name__)
-                        
                         try:
-                            logger.info(f"[PAYMENT] Sending order to SW-Games API - Product ID: {detail.Package.denomination_id}, Qty: {detail.quantity}, Player ID: {detail.gamer_id}")
-                        except:
+                            logger.info(
+                                '[PAYMENT] Fulfilling order_detail=%s provider=%s product=%s',
+                                detail.id,
+                                detail.Package.provider,
+                                detail.Package.provider_product_id or detail.Package.denomination_id,
+                            )
+                        except Exception:
                             pass
-                        
-                        response = SW_GAMES_api(
-                            product_id=detail.Package.denomination_id,
-                            qty=detail.quantity,
-                            player_id=detail.gamer_id,
-                            order_uuid=str(uuid.uuid4()),
-                        )
-                        
-                        # Logging للاستجابة
-                        try:
-                            logger.info(f"[PAYMENT] SW-Games API Response: {response}")
-                        except:
-                            pass
-                        
-                        # التحقق من الاستجابة وتحديث الحالة
-                        if response:
-                            error_value = response.get('error')
-                            response_message = response.get('message', '')
-                            
-                            # حفظ الرسالة/الرد في detail.response
-                            if response_message:
-                                detail.response = response_message[:225] if len(response_message) > 225 else response_message
-                            
-                            # التحقق من أن error هو False (boolean) أو "false" (string)
-                            if error_value is False or error_value == False or (isinstance(error_value, str) and error_value.lower() == 'false'):
-                                # نجح إرسال الطلب - حفظ external_order_id
-                                data = response.get('data', {})
-                                if isinstance(data, dict) and data.get('order_number'):
-                                    detail.external_order_id = data.get('order_number')
-                                
-                                # التحقق من الحالة الفعلية من API (بدلاً من جعلها done مباشرة)
-                                if detail.external_order_id:
-                                    order_status_data = check_order_status(detail.external_order_id)
-                                    
-                                    if order_status_data:
-                                        # تحديث الحالة بناءً على status من API
-                                        api_status = order_status_data.get('status', '').lower()
-                                        
-                                        if api_status in ['done', 'completed', 'success', 'accepted', 'finished']:
-                                            detail.status = "done"
-                                        elif api_status in ['pending', 'processing', 'wait', 'waiting']:
-                                            detail.status = "pending"
-                                        elif api_status in ['rejected', 'reject', 'failed', 'fail', 'error']:
-                                            detail.status = "rejected"
-                                        else:
-                                            # إذا لم نجد status محدد، نعتبره pending
-                                            detail.status = "pending"
-                                        
-                                        # حفظ ملاحظات الطلب (notes) في response
-                                        notes = order_status_data.get('notes', '')
-                                        if notes:
-                                            detail.response = str(notes)[:225]
-                                        else:
-                                            # إذا لم تكن هناك notes، نحفظ معلومات الحالة
-                                            status_message = f"الحالة: {api_status}"
-                                            if order_status_data.get('price'):
-                                                status_message += f" | السعر: {order_status_data.get('price')}"
-                                            detail.response = status_message[:225]
-                                    else:
-                                        # إذا لم نتمكن من الحصول على الحالة، نستخدم البيانات الأولية
-                                        order_status = data.get('status', '').lower() if isinstance(data, dict) and data.get('status') else ''
-                                        
-                                        if order_status in ['done', 'completed', 'success', 'accepted', 'finished']:
-                                            detail.status = "done"
-                                        elif order_status in ['rejected', 'reject', 'failed', 'fail', 'error']:
-                                            detail.status = "rejected"
-                                        else:
-                                            detail.status = "pending"
-                                        
-                                        # حفظ ملاحظات الطلب (notes) في response
-                                        notes = data.get('notes', '') if isinstance(data, dict) else ''
-                                        if notes:
-                                            detail.response = str(notes)[:225]
-                                        elif response_message:
-                                            detail.response = response_message[:225]
-                                        else:
-                                            detail.response = 'تم إرسال الطلب بنجاح'[:225]
-                                else:
-                                    # إذا لم يكن هناك external_order_id، نستخدم البيانات الأولية
-                                    order_status = data.get('status', '').lower() if isinstance(data, dict) and data.get('status') else ''
-                                    
-                                    if order_status in ['done', 'completed', 'success', 'accepted', 'finished']:
-                                        detail.status = "done"
-                                    elif order_status in ['rejected', 'reject', 'failed', 'fail', 'error']:
-                                        detail.status = "rejected"
-                                    else:
-                                        detail.status = "pending"
-                                    
-                                    # حفظ ملاحظات الطلب (notes) في response
-                                    notes = data.get('notes', '') if isinstance(data, dict) else ''
-                                    if notes:
-                                        detail.response = str(notes)[:225]
-                                    elif response_message:
-                                        detail.response = response_message[:225]
-                                    else:
-                                        detail.response = 'تم إرسال الطلب بنجاح'[:225]
-                                
-                                try:
-                                    logger.info(f"[PAYMENT] Order status set to: {detail.status}, Message: {response_message}")
-                                except:
-                                    pass
-                            else:
-                                # فشل الطلب - نتركه pending حتى يمكن إعادة المحاولة
-                                detail.status = 'pending'
-                                try:
-                                    logger.warning(f"[PAYMENT] Order failed. Error: {response_message}")
-                                except:
-                                    pass
-                        else:
-                            # إذا كان response None، نتركه pending
-                            detail.status = 'pending'
-                            detail.response = 'فشل إرسال الطلب — الخدمة غير متوفرة حالياً'[:225]
-                            try:
-                                logger.error(f"[PAYMENT] SW-Games API returned None - no response")
-                            except:
-                                pass
+                        fulfill_order_detail(detail)
+                    else:
+                        detail.save(update_fields=['final_price'])
+                        continue
                     detail.save()
 
                 messages.success(request, 'تم تأكيد الطلب وجارٍ معالجته.')

@@ -122,9 +122,9 @@ class PackageSerializer(serializers.ModelSerializer):
     
     class Meta:
         model = Package
-        fields = ['id', 'product', 'product_id', 'name', 'description', 'quantity', 
-                  'price', 'image', 'image_url', 'is_active', 'is_custom', 
-                  'denomination_id', 'calculated_price']
+        fields = ['id', 'product', 'product_id', 'name', 'description', 'quantity',
+                  'price', 'image', 'image_url', 'is_active', 'is_custom',
+                  'denomination_id', 'provider', 'provider_product_id', 'calculated_price']
         read_only_fields = ['id']
     
     def get_image_url(self, obj):

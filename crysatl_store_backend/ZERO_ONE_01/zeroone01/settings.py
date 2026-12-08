@@ -17,6 +17,17 @@ import os
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# تحميل .env مبكراً (قبل DATABASES و FOURREPLY_*)
+_env_path = BASE_DIR / '.env'
+if _env_path.exists():
+    for _line in _env_path.read_text(encoding='utf-8').splitlines():
+        _line = _line.strip()
+        if not _line or _line.startswith('#') or '=' not in _line:
+            continue
+        _k, _v = _line.split('=', 1)
+        _k, _v = _k.strip(), _v.strip().strip('"').strip("'")
+        os.environ[_k] = _v
+
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/4.2/howto/deployment/checklist/
@@ -102,26 +113,31 @@ WSGI_APPLICATION = 'zeroone01.wsgi.application'
 
 # Database
 # https://docs.djangoproject.com/en/4.2/ref/settings/#databases
-# DATABASES = {
-#     'default': {
-#         'ENGINE': 'django.db.backends.mysql',
-#         'NAME': 'zero4cashdb',
-#         'USER': 'aser',
-#         'PASSWORD': 'aasseerr@93342A',
-#         'HOST': 'localhost',  # أو IP السيرفر إذا كانت القاعدة على خادم آخر
-#         'PORT': '3306',       # المنفذ الافتراضي لـ MySQL
-#         'OPTIONS': {
-#             'charset': 'utf8mb4',  # دعم العربية والرموز
-#         },
-#     }
-# }
-
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+# السيرفر: ضع DB_ENGINE=mysql في .env مع NAME/USER/PASSWORD
+# المحلي بدون DB_ENGINE يبقى على sqlite
+_db_engine = (os.environ.get('DB_ENGINE') or '').strip().lower()
+if _db_engine in ('mysql', 'mariadb') or os.environ.get('DB_NAME'):
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.mysql',
+            'NAME': os.environ.get('DB_NAME', 'crysiacy_crysatldb'),
+            'USER': os.environ.get('DB_USER', 'crysiacy_aser'),
+            'PASSWORD': os.environ.get('DB_PASSWORD', ''),
+            'HOST': os.environ.get('DB_HOST', 'localhost'),
+            'PORT': os.environ.get('DB_PORT', '3306'),
+            'OPTIONS': {
+                'charset': 'utf8mb4',
+                'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
+            },
+        }
     }
-}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        }
+    }
 
 
 
@@ -217,6 +233,13 @@ DEFAULT_FROM_EMAIL = 'support@zero4cash.com'
 # SW-Games API Configuration
 SW_GAMES_API_TOKEN = "4o94tn9x02q3998y7dndou5r8m"
 SW_GAMES_API_BASE_URL = "https://www.sw-games.net/api/fastapi"
+
+# 4reply API — ضع المفتاح في .env أو الصقه هنا مؤقتاً
+# Docs: https://developers.4reply.com/docs/uc  |  https://developers.4reply.com/docs/freefire
+FOURREPLY_API_KEY = os.environ.get('FOURREPLY_API_KEY', '')  # مثال: 4r_xxxxxxxx
+FOURREPLY_API_BASE_URL = os.environ.get('FOURREPLY_API_BASE_URL', 'https://api.4reply.com')
+# webhook العام للمتجر: https://YOUR_DOMAIN/api/hook/order/
+FOURREPLY_WEBHOOK_URL = os.environ.get('FOURREPLY_WEBHOOK_URL', '')
 
 # DISCOUNT_CHOICES = {
 #     'vip1': Decimal('0.00'),
