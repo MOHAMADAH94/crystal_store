@@ -557,15 +557,16 @@ class UserProfileViewSet(viewsets.ModelViewSet):
         )
 
         transaction_id = str(request.data.get('transaction_id') or '').strip()
-        try:
-            requested_amount = Decimal(str(request.data.get('amount', 0)))
-        except Exception:
-            return Response({'error': 'مبلغ غير صالح'}, status=status.HTTP_400_BAD_REQUEST)
+        # المبلغ المدخل اختياري للتوجيه فقط — الشحن يكون بمبلغ التحويل الحقيقي
+        requested_amount = None
+        if request.data.get('amount') not in (None, ''):
+            try:
+                requested_amount = Decimal(str(request.data.get('amount')))
+            except Exception:
+                return Response({'error': 'مبلغ غير صالح'}, status=status.HTTP_400_BAD_REQUEST)
 
         if not transaction_id:
             return Response({'error': 'رقم العملية مطلوب'}, status=status.HTTP_400_BAD_REQUEST)
-        if requested_amount <= 0:
-            return Response({'error': 'المبلغ يجب أن يكون أكبر من صفر'}, status=status.HTTP_400_BAD_REQUEST)
 
         if Balance_add.objects.filter(transaction_id=transaction_id).exists():
             return Response(
@@ -601,23 +602,14 @@ class UserProfileViewSet(viewsets.ModelViewSet):
                 {'error': f'عملة العملية {paid_currency} غير مدعومة. المطلوب USD'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if paid_amount is None:
+        if paid_amount is None or paid_amount <= 0:
             return Response(
                 {'error': 'تعذر قراءة مبلغ العملية من شام كاش', 'raw': payment},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # اقبل إن كان مبلغ العملية يغطي المطلوب (مع هامش سنت)
-        if paid_amount + Decimal('0.01') < requested_amount:
-            return Response(
-                {
-                    'error': f'مبلغ العملية ({paid_amount}) أقل من المطلوب ({requested_amount})',
-                    'paid_amount': str(paid_amount),
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        credit_amount = requested_amount.quantize(Decimal('0.01'))
+        # اشحن دائماً مبلغ التحويل الحقيقي من شام كاش
+        credit_amount = paid_amount.quantize(Decimal('0.01'))
         discount = payment_method.discount_percentage or Decimal('0')
         if discount:
             credit_amount = (credit_amount * (1 - discount / 100)).quantize(Decimal('0.01'))
@@ -643,9 +635,11 @@ class UserProfileViewSet(viewsets.ModelViewSet):
         profile = request.user.userprofile
         profile.refresh_from_db()
         return Response({
-            'message': 'تم التحقق من العملية وشحن الرصيد بنجاح',
+            'message': 'تم التحقق من العملية وشحن الرصيد بنجاح بمبلغ التحويل الحقيقي',
             'id': balance_add.id,
             'amount': str(credit_amount),
+            'paid_amount': str(paid_amount),
+            'requested_amount': str(requested_amount) if requested_amount is not None else None,
             'transaction_id': transaction_id,
             'balance': str(profile.balance),
             'is_processed': True,
