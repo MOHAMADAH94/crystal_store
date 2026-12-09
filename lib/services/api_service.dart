@@ -570,7 +570,7 @@ class ApiService {
     }
   }
 
-  // Send Money (Balance Add)
+  // Send Money (Balance Add) — يدوي
   Future<Map<String, dynamic>> sendMoney({
     required double amount,
     required int paymentMethodId,
@@ -589,6 +589,46 @@ class ApiService {
         data: formData,
       );
       return response.data;
+    } on DioException catch (e) {
+      throw _handleError(e);
+    }
+  }
+
+  /// شام كاش تلقائي — عنوان التحويل
+  Future<Map<String, dynamic>> getShamcashReceiver({
+    required double amount,
+    String currency = 'USD',
+  }) async {
+    try {
+      await ensureTokenLoaded();
+      final response = await _dio.post(
+        '${ApiConfig.profile}shamcash/receiver/',
+        data: {
+          'amount': amount.toString(),
+          'currency': currency,
+        },
+      );
+      return Map<String, dynamic>.from(response.data as Map);
+    } on DioException catch (e) {
+      throw _handleError(e);
+    }
+  }
+
+  /// شام كاش تلقائي — تأكيد برقم العملية وشحن الرصيد
+  Future<Map<String, dynamic>> confirmShamcashPayment({
+    required double amount,
+    required String transactionId,
+  }) async {
+    try {
+      await ensureTokenLoaded();
+      final response = await _dio.post(
+        '${ApiConfig.profile}shamcash/confirm/',
+        data: {
+          'amount': amount.toString(),
+          'transaction_id': transactionId.trim(),
+        },
+      );
+      return Map<String, dynamic>.from(response.data as Map);
     } on DioException catch (e) {
       throw _handleError(e);
     }

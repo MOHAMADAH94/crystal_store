@@ -243,10 +243,14 @@ class CreateOrderSerializer(serializers.Serializer):
 
 class PaymentMethodSerializer(serializers.ModelSerializer):
     image_url = serializers.SerializerMethodField()
+    is_auto = serializers.SerializerMethodField()
     
     class Meta:
         model = PaymentMethod
-        fields = ['id', 'name', 'image', 'image_url', 'address', 'details', 'discount_percentage']
+        fields = [
+            'id', 'name', 'image', 'image_url', 'address', 'details',
+            'discount_percentage', 'code', 'is_auto',
+        ]
     
     def get_image_url(self, obj):
         if obj.image:
@@ -255,6 +259,9 @@ class PaymentMethodSerializer(serializers.ModelSerializer):
                 return request.build_absolute_uri(obj.image.url)
             return obj.image.url
         return None
+
+    def get_is_auto(self, obj):
+        return getattr(obj, 'code', '') == PaymentMethod.CODE_SHAMCASH_AUTO
 
 
 class BalanceLogSerializer(serializers.ModelSerializer):
@@ -270,8 +277,11 @@ class BalanceAddSerializer(serializers.ModelSerializer):
     
     class Meta:
         model = Balance_add
-        fields = ['id', 'amount', 'receipt', 'receipt_url', 'is_processed', 'created_at', 'payment_method']
-        read_only_fields = ['id', 'created_at']
+        fields = [
+            'id', 'amount', 'receipt', 'receipt_url', 'is_processed', 'created_at',
+            'payment_method', 'transaction_id', 'auto_verified',
+        ]
+        read_only_fields = ['id', 'created_at', 'transaction_id', 'auto_verified']
     
     def get_receipt_url(self, obj):
         if obj.receipt:

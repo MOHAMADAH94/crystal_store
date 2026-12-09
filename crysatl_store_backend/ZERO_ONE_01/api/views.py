@@ -438,11 +438,17 @@ class UserProfileViewSet(viewsets.ModelViewSet):
     
     @action(detail=False, methods=['post'])
     def send_money(self, request):
-        """إرسال طلب إضافة رصيد"""
+        """إرسال طلب إضافة رصيد (يدوي: إيصال + انتظار موافقة)"""
         try:
             amount = Decimal(str(request.data.get('amount', 0)))
             payment_method_id = request.data.get('payment_method')
             receipt = request.FILES.get('receipt')
+
+            if amount <= 0:
+                return Response(
+                    {'error': 'المبلغ يجب أن يكون أكبر من صفر'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
             
             if not receipt:
                 return Response(
@@ -457,10 +463,18 @@ class UserProfileViewSet(viewsets.ModelViewSet):
                 )
             
             payment_method = PaymentMethod.objects.get(id=payment_method_id)
+
+            if payment_method.code == PaymentMethod.CODE_SHAMCASH_AUTO:
+                return Response(
+                    {
+                        'error': 'هذه الطريقة تلقائية. استخدم مسار شام كاش التلقائي مع رقم العملية.',
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             
             # حساب المبلغ بعد الخصم
-            discount_percentage = payment_method.discount_percentage
-            discounted_amount = amount * (1 - discount_percentage / 100)
+            discount_percentage = payment_method.discount_percentage or Decimal('0')
+            discounted_amount = (amount * (1 - discount_percentage / 100)).quantize(Decimal('0.01'))
             
             # إنشاء طلب إضافة الرصيد
             balance_add = Balance_add.objects.create(
@@ -468,13 +482,15 @@ class UserProfileViewSet(viewsets.ModelViewSet):
                 amount=discounted_amount,
                 receipt=receipt,
                 is_processed=False,
-                payment_method=payment_method
+                payment_method=payment_method,
+                auto_verified=False,
             )
             
             return Response({
-                'message': 'تم إرسال طلب الدفعة بنجاح',
+                'message': 'تم إرسال طلب الدفعة بنجاح وهو بانتظار المراجعة',
                 'id': balance_add.id,
                 'amount': str(discounted_amount),
+                'is_processed': False,
             }, status=status.HTTP_201_CREATED)
         except PaymentMethod.DoesNotExist:
             return Response(
@@ -486,6 +502,155 @@ class UserProfileViewSet(viewsets.ModelViewSet):
                 {'error': str(e)},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+    @action(detail=False, methods=['post'], url_path='shamcash/receiver')
+    def shamcash_receiver(self, request):
+        """جلب عنوان حساب شام كاش لاستلام مبلغ معيّن (تلقائي)."""
+        from orders.fourreply import FourReplyError
+        from orders.shamcash_payments import extract_receiver_address, get_receiver
+
+        try:
+            amount = Decimal(str(request.data.get('amount', 0)))
+        except Exception:
+            return Response({'error': 'مبلغ غير صالح'}, status=status.HTTP_400_BAD_REQUEST)
+        if amount <= 0:
+            return Response({'error': 'المبلغ يجب أن يكون أكبر من صفر'}, status=status.HTTP_400_BAD_REQUEST)
+
+        currency = str(request.data.get('currency') or 'USD').upper()
+        if currency != 'USD':
+            return Response(
+                {'error': 'الشحن التلقائي عبر شام كاش متاح بالدولار فقط حالياً'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            raw = get_receiver(amount=amount, currency=currency)
+            address = extract_receiver_address(raw)
+            if address:
+                PaymentMethod.objects.filter(code=PaymentMethod.CODE_SHAMCASH_AUTO).update(address=address)
+            return Response({
+                'method': 'shamcash',
+                'currency': currency,
+                'amount': str(amount),
+                'account_address': address,
+                'raw': raw,
+                'message': 'حوّل المبلغ إلى هذا العنوان عبر شام كاش ثم أدخل رقم العملية للتأكيد',
+            })
+        except FourReplyError as exc:
+            return Response(
+                {'error': str(exc), 'code': exc.code},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except Exception as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=['post'], url_path='shamcash/confirm')
+    def shamcash_confirm(self, request):
+        """تأكيد شحن الرصيد برقم عملية شام كاش (تلقائي)."""
+        import json as _json
+        from orders.fourreply import FourReplyError
+        from orders.shamcash_payments import (
+            check_payment,
+            extract_payment_amount,
+            extract_payment_currency,
+            is_payment_successful,
+        )
+
+        transaction_id = str(request.data.get('transaction_id') or '').strip()
+        try:
+            requested_amount = Decimal(str(request.data.get('amount', 0)))
+        except Exception:
+            return Response({'error': 'مبلغ غير صالح'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not transaction_id:
+            return Response({'error': 'رقم العملية مطلوب'}, status=status.HTTP_400_BAD_REQUEST)
+        if requested_amount <= 0:
+            return Response({'error': 'المبلغ يجب أن يكون أكبر من صفر'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if Balance_add.objects.filter(transaction_id=transaction_id).exists():
+            return Response(
+                {'error': 'رقم العملية مستخدم مسبقاً'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        payment_method = PaymentMethod.objects.filter(code=PaymentMethod.CODE_SHAMCASH_AUTO).first()
+        if not payment_method:
+            return Response(
+                {'error': 'طريقة شام كاش التلقائي غير مُعدّة على السيرفر'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            payment = check_payment(transaction_id)
+        except FourReplyError as exc:
+            return Response(
+                {'error': str(exc), 'code': exc.code},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not is_payment_successful(payment):
+            return Response(
+                {'error': 'لم يتم التحقق من العملية أو أنها غير مكتملة', 'raw': payment},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        paid_amount = extract_payment_amount(payment)
+        paid_currency = extract_payment_currency(payment) or 'USD'
+        if paid_currency and paid_currency != 'USD':
+            return Response(
+                {'error': f'عملة العملية {paid_currency} غير مدعومة. المطلوب USD'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if paid_amount is None:
+            return Response(
+                {'error': 'تعذر قراءة مبلغ العملية من شام كاش', 'raw': payment},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # اقبل إن كان مبلغ العملية يغطي المطلوب (مع هامش سنت)
+        if paid_amount + Decimal('0.01') < requested_amount:
+            return Response(
+                {
+                    'error': f'مبلغ العملية ({paid_amount}) أقل من المطلوب ({requested_amount})',
+                    'paid_amount': str(paid_amount),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        credit_amount = requested_amount.quantize(Decimal('0.01'))
+        discount = payment_method.discount_percentage or Decimal('0')
+        if discount:
+            credit_amount = (credit_amount * (1 - discount / 100)).quantize(Decimal('0.01'))
+
+        with transaction.atomic():
+            if Balance_add.objects.filter(transaction_id=transaction_id).exists():
+                return Response(
+                    {'error': 'رقم العملية مستخدم مسبقاً'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            balance_add = Balance_add(
+                user=request.user,
+                amount=credit_amount,
+                receipt=None,
+                is_processed=True,
+                payment_method=payment_method,
+                transaction_id=transaction_id,
+                auto_verified=True,
+                provider_response=_json.dumps(payment, ensure_ascii=False)[:4000],
+            )
+            balance_add.save()
+
+        profile = request.user.userprofile
+        profile.refresh_from_db()
+        return Response({
+            'message': 'تم التحقق من العملية وشحن الرصيد بنجاح',
+            'id': balance_add.id,
+            'amount': str(credit_amount),
+            'transaction_id': transaction_id,
+            'balance': str(profile.balance),
+            'is_processed': True,
+            'auto_verified': True,
+        }, status=status.HTTP_201_CREATED)
     
     @action(detail=False, methods=['get'])
     def balance_add_requests(self, request):

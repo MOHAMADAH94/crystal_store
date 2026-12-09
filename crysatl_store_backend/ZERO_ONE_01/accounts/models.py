@@ -68,26 +68,62 @@ class BalanceLog(models.Model):
         return f"{self.user_profile.user.username} - {self.change_date}"
     
 class PaymentMethod(models.Model):
+    CODE_MANUAL = ''
+    CODE_SHAMCASH = 'shamcash'
+    CODE_SHAMCASH_AUTO = 'shamcash_auto'
+    CODE_CHOICES = [
+        (CODE_MANUAL, 'يدوي عام'),
+        (CODE_SHAMCASH, 'شام كاش يدوي'),
+        (CODE_SHAMCASH_AUTO, 'شام كاش تلقائي'),
+    ]
+
     name = models.CharField(max_length=100, verbose_name='الاسم')
     image = models.ImageField(upload_to='photos/payment_methods', blank=True, null=True, verbose_name='الصورة')
-    address = models.CharField(max_length=100, verbose_name='العنوان')
+    address = models.CharField(max_length=255, verbose_name='العنوان')
     details = models.TextField(blank=True, null=True, verbose_name='التفاصيل')
     discount_percentage = models.DecimalField(max_digits=5, decimal_places=2, default=0, verbose_name='نسبة الخصم')
+    code = models.CharField(
+        max_length=32,
+        choices=CODE_CHOICES,
+        blank=True,
+        default=CODE_MANUAL,
+        verbose_name='رمز الطريقة',
+        help_text='shamcash = يدوي، shamcash_auto = تحقق تلقائي عبر 4reply',
+    )
 
     class Meta:
         verbose_name = 'طريقة الدفع'
         verbose_name_plural = 'طرق الدفع'
 
     def __str__(self):
-        return self.name    
-    
+        return self.name
+
+    @property
+    def is_shamcash_auto(self):
+        return self.code == self.CODE_SHAMCASH_AUTO
+
+
 class Balance_add(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name='المستخدم')
     amount = models.DecimalField(max_digits=10, decimal_places=2, verbose_name='المبلغ')
-    receipt = models.ImageField(upload_to='photos/receipts_images', blank=False, null=False, verbose_name='الإيصال')
+    receipt = models.ImageField(
+        upload_to='photos/receipts_images',
+        blank=True,
+        null=True,
+        verbose_name='الإيصال',
+    )
     is_processed = models.BooleanField(default=False, verbose_name='تم المعالجة')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')
     payment_method = models.ForeignKey(PaymentMethod, on_delete=models.CASCADE, verbose_name='طريقة الدفع')
+    transaction_id = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        unique=True,
+        verbose_name='رقم عملية شام كاش',
+    )
+    auto_verified = models.BooleanField(default=False, verbose_name='تحقق تلقائي')
+    provider_response = models.TextField(blank=True, default='', verbose_name='رد المزود')
 
     class Meta:
         verbose_name = 'طلب إضافة رصيد'
@@ -98,7 +134,17 @@ class Balance_add(models.Model):
         return f"{self.user.username} - {self.amount} - {self.payment_method.name}"
 
     def save(self, *args, **kwargs):
-        if self.is_processed:
+        # أضف الرصيد فقط عند الانتقال من غير معالج → معالج (مرة واحدة)
+        was_processed = False
+        if self.pk:
+            was_processed = (
+                Balance_add.objects.filter(pk=self.pk)
+                .values_list('is_processed', flat=True)
+                .first()
+                or False
+            )
+
+        if self.is_processed and not was_processed:
             user_profile = self.user.userprofile
             user_profile.balance += self.amount
             user_profile.save()

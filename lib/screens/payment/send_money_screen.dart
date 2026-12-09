@@ -20,6 +20,7 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
   final ApiService _apiService = ApiService();
   final _formKey = GlobalKey<FormState>();
   final _amountController = TextEditingController();
+  final _transactionIdController = TextEditingController();
   final ImagePicker _picker = ImagePicker();
   
   List<dynamic> _paymentMethods = [];
@@ -28,6 +29,9 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
   bool _isLoading = false;
   bool _isSubmitting = false;
   String? _error;
+
+  String? _receiverAddress;
+  bool _isLoadingReceiver = false;
   
   // Balance add requests
   List<dynamic> _balanceAddRequests = [];
@@ -43,7 +47,28 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
   @override
   void dispose() {
     _amountController.dispose();
+    _transactionIdController.dispose();
     super.dispose();
+  }
+
+  Map<String, dynamic>? get _selectedMethod {
+    if (_selectedPaymentMethodId == null) return null;
+    try {
+      final method = _paymentMethods.firstWhere((m) {
+        final id = m['id'];
+        if (id is int) return id == _selectedPaymentMethodId;
+        return int.tryParse(id.toString()) == _selectedPaymentMethodId;
+      });
+      return Map<String, dynamic>.from(method as Map);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool get _isAutoShamcash {
+    final code = (_selectedMethod?['code'] ?? '').toString();
+    final isAutoFlag = _selectedMethod?['is_auto'] == true;
+    return isAutoFlag || code == 'shamcash_auto';
   }
 
   Future<void> _loadPaymentMethods() async {
@@ -155,6 +180,45 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
     }
   }
 
+  Future<void> _fetchReceiver() async {
+    if (!_formKey.currentState!.validate()) return;
+    final amount = double.tryParse(_amountController.text);
+    if (amount == null || amount <= 0) return;
+
+    setState(() {
+      _isLoadingReceiver = true;
+      _error = null;
+    });
+    try {
+      final data = await _apiService.getShamcashReceiver(amount: amount);
+      if (!mounted) return;
+      setState(() {
+        _receiverAddress = (data['account_address'] ?? '').toString();
+        _isLoadingReceiver = false;
+      });
+      if ((_receiverAddress ?? '').isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(data['message']?.toString() ?? 'تعذر جلب عنوان التحويل'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingReceiver = false;
+        _error = e.toString().replaceAll('Exception: ', '');
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(_error ?? 'فشل جلب عنوان التحويل'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
   Future<void> _submitRequest() async {
     if (!_formKey.currentState!.validate()) return;
     
@@ -162,6 +226,11 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('يرجى اختيار طريقة الدفع')),
       );
+      return;
+    }
+
+    if (_isAutoShamcash) {
+      await _submitAutoShamcash();
       return;
     }
     
@@ -225,7 +294,7 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'تم إرسال طلب الدفعة بنجاح!\n'
+            'تم إرسال طلب الدفعة بنجاح وهو بانتظار المراجعة\n'
             'المبلغ الأصلي: ${amount.toStringAsFixed(2)}\n'
             'المبلغ بعد الخصم: ${discountedAmount.toStringAsFixed(2)}',
           ),
@@ -252,6 +321,69 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
             content: Text('خطأ: $errorMessage'),
             backgroundColor: Colors.red,
             duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _submitAutoShamcash() async {
+    final tx = _transactionIdController.text.trim();
+    if (tx.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('يرجى إدخال رقم عملية شام كاش')),
+      );
+      return;
+    }
+
+    setState(() {
+      _isSubmitting = true;
+      _error = null;
+    });
+
+    try {
+      final amount = double.parse(_amountController.text);
+      final result = await _apiService.confirmShamcashPayment(
+        amount: amount,
+        transactionId: tx,
+      );
+
+      if (!mounted) return;
+
+      final authProvider = Provider.of<AuthProvider>(context, listen: false);
+      await authProvider.loadProfile();
+      await _loadBalanceAddRequests();
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${result['message'] ?? 'تم شحن الرصيد بنجاح'}\n'
+            'المبلغ: ${result['amount'] ?? amount}\n'
+            'الرصيد الحالي: ${result['balance'] ?? ''}',
+          ),
+          backgroundColor: Colors.green,
+          duration: const Duration(seconds: 5),
+        ),
+      );
+
+      _amountController.clear();
+      _transactionIdController.clear();
+      setState(() {
+        _receiverAddress = null;
+        _isSubmitting = false;
+      });
+    } catch (e) {
+      final errorMessage = e.toString().replaceAll('Exception: ', '');
+      setState(() {
+        _error = errorMessage;
+        _isSubmitting = false;
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('خطأ: $errorMessage'),
+            backgroundColor: Colors.red,
+            duration: const Duration(seconds: 5),
           ),
         );
       }
@@ -408,6 +540,9 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
                             onTap: () {
                               setState(() {
                                 _selectedPaymentMethodId = intId;
+                                _receiverAddress = null;
+                                _transactionIdController.clear();
+                                _receiptFile = null;
                               });
                             },
                             borderRadius: BorderRadius.circular(12),
@@ -460,6 +595,28 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
                                                     ),
                                                   ),
                                                 ),
+                                                if ((method['code'] ?? '').toString() == 'shamcash_auto' ||
+                                                    method['is_auto'] == true)
+                                                  Container(
+                                                    margin: const EdgeInsets.only(left: 6),
+                                                    padding: const EdgeInsets.symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 2,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.teal.shade50,
+                                                      borderRadius: BorderRadius.circular(8),
+                                                      border: Border.all(color: Colors.teal.shade200),
+                                                    ),
+                                                    child: Text(
+                                                      'تلقائي',
+                                                      style: TextStyle(
+                                                        fontSize: 11,
+                                                        color: Colors.teal.shade800,
+                                                        fontWeight: FontWeight.bold,
+                                                      ),
+                                                    ),
+                                                  ),
                                                 if (isSelected)
                                                   Container(
                                                     padding: const EdgeInsets.symmetric(
@@ -667,67 +824,134 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
                         },
                       ),
                     const SizedBox(height: 24),
-                    const Text(
-                      'إيصال الدفع',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
+                    if (_isAutoShamcash) ...[
+                      const Text(
+                        'شام كاش التلقائي',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    if (_receiptFile != null)
-                      Card(
-                        child: Column(
-                          children: [
-                            Image.file(
-                              _receiptFile!,
-                              height: 200,
-                              fit: BoxFit.contain,
+                      const SizedBox(height: 8),
+                      Text(
+                        '1) أدخل المبلغ واضغط جلب عنوان التحويل\n'
+                        '2) حوّل من تطبيق شام كاش إلى العنوان\n'
+                        '3) ألصق رقم العملية ثم أكّد الشحن',
+                        style: TextStyle(fontSize: 13, color: Colors.grey.shade700, height: 1.4),
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: _isLoadingReceiver ? null : _fetchReceiver,
+                        icon: _isLoadingReceiver
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.account_balance_wallet_outlined),
+                        label: Text(_isLoadingReceiver ? 'جاري الجلب...' : 'جلب عنوان التحويل'),
+                      ),
+                      if ((_receiverAddress ?? '').isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Card(
+                          color: Colors.teal.shade50,
+                          child: ListTile(
+                            title: const Text('عنوان التحويل'),
+                            subtitle: Text(_receiverAddress!),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.copy),
+                              onPressed: () async {
+                                await Clipboard.setData(
+                                  ClipboardData(text: _receiverAddress!),
+                                );
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('تم نسخ العنوان')),
+                                );
+                              },
                             ),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                TextButton.icon(
-                                  onPressed: _pickReceipt,
-                                  icon: const Icon(Icons.photo_library),
-                                  label: const Text('تغيير الصورة'),
-                                ),
-                                TextButton.icon(
-                                  onPressed: () {
-                                    setState(() {
-                                      _receiptFile = null;
-                                    });
-                                  },
-                                  icon: const Icon(Icons.delete),
-                                  label: const Text('حذف'),
-                                ),
-                              ],
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      TextFormField(
+                        controller: _transactionIdController,
+                        decoration: const InputDecoration(
+                          labelText: 'رقم عملية شام كاش',
+                          prefixIcon: Icon(Icons.tag),
+                          hintText: 'مثال: 36479254',
+                        ),
+                        validator: (value) {
+                          if (!_isAutoShamcash) return null;
+                          if (value == null || value.trim().isEmpty) {
+                            return 'أدخل رقم العملية';
+                          }
+                          return null;
+                        },
+                      ),
+                    ] else ...[
+                      const Text(
+                        'إيصال الدفع',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      if (_receiptFile != null)
+                        Card(
+                          child: Column(
+                            children: [
+                              Image.file(
+                                _receiptFile!,
+                                height: 200,
+                                fit: BoxFit.contain,
+                              ),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  TextButton.icon(
+                                    onPressed: _pickReceipt,
+                                    icon: const Icon(Icons.photo_library),
+                                    label: const Text('تغيير الصورة'),
+                                  ),
+                                  TextButton.icon(
+                                    onPressed: () {
+                                      setState(() {
+                                        _receiptFile = null;
+                                      });
+                                    },
+                                    icon: const Icon(Icons.delete),
+                                    label: const Text('حذف'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        Row(
+                          children: [
+                            Flexible(
+                              flex: 1,
+                              child: ElevatedButton.icon(
+                                onPressed: _pickReceipt,
+                                icon: const Icon(Icons.photo_library),
+                                label: const Text('اختر من المعرض'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              flex: 1,
+                              child: ElevatedButton.icon(
+                                onPressed: _takePhoto,
+                                icon: const Icon(Icons.camera_alt),
+                                label: const Text('التقط صورة'),
+                              ),
                             ),
                           ],
                         ),
-                      )
-                    else
-                      Row(
-                        children: [
-                          Flexible(
-                            flex: 1,
-                            child: ElevatedButton.icon(
-                              onPressed: _pickReceipt,
-                              icon: const Icon(Icons.photo_library),
-                              label: const Text('اختر من المعرض'),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            flex: 1,
-                            child: ElevatedButton.icon(
-                              onPressed: _takePhoto,
-                              icon: const Icon(Icons.camera_alt),
-                              label: const Text('التقط صورة'),
-                            ),
-                          ),
-                        ],
-                      ),
+                    ],
                     const SizedBox(height: 24),
                     ElevatedButton(
                       onPressed: _isSubmitting ? null : _submitRequest,
@@ -743,9 +967,9 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
                               width: 20,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                          : const Text(
-                              'إرسال طلب الدفعة',
-                              style: TextStyle(fontSize: 16),
+                          : Text(
+                              _isAutoShamcash ? 'تأكيد الشحن التلقائي' : 'إرسال طلب الدفعة',
+                              style: const TextStyle(fontSize: 16),
                             ),
                     ),
                     // Balance Add Requests Section
@@ -845,6 +1069,8 @@ class _BalanceAddCard extends StatelessWidget {
     final paymentMethod = request['payment_method'];
     final receiptUrl = request['receipt_url'];
     final createdAt = request['created_at'];
+    final autoVerified = request['auto_verified'] == true;
+    final transactionId = request['transaction_id']?.toString();
 
     return Card(
       margin: const EdgeInsets.only(bottom: 16),
@@ -868,20 +1094,42 @@ class _BalanceAddCard extends StatelessWidget {
               style: TextStyle(fontSize: 12, color: Colors.grey[600]),
             ),
             const SizedBox(height: 4),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              decoration: BoxDecoration(
-                color: _getStatusColor(isProcessed).withOpacity(0.2),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                _getStatusText(isProcessed),
-                style: TextStyle(
-                  fontSize: 11,
-                  color: _getStatusColor(isProcessed),
-                  fontWeight: FontWeight.bold,
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: _getStatusColor(isProcessed).withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    _getStatusText(isProcessed),
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: _getStatusColor(isProcessed),
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
                 ),
-              ),
+                if (autoVerified)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.teal.withOpacity(0.15),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Text(
+                      'تلقائي',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.teal,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ],
         ),
@@ -897,6 +1145,12 @@ class _BalanceAddCard extends StatelessWidget {
               ),
             ),
           ),
+          if (transactionId != null && transactionId.isNotEmpty)
+            ListTile(
+              leading: const Icon(Icons.tag),
+              title: const Text('رقم العملية'),
+              trailing: Text(transactionId),
+            ),
           if (paymentMethod != null)
             ListTile(
               leading: const Icon(Icons.account_balance_wallet),

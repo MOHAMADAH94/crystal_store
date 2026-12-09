@@ -90,19 +90,30 @@ class NotificationAdmin(admin.ModelAdmin):
 
 
 class PaymentMethodAdmin(admin.ModelAdmin):
-    list_display = ('name', 'discount_percentage', 'image', 'details')
-    search_fields = ('name',)
-    list_filter = ('discount_percentage',)
+    list_display = ('name', 'code', 'discount_percentage', 'address', 'image')
+    search_fields = ('name', 'code', 'address')
+    list_filter = ('code', 'discount_percentage')
 
 class BalanceAddAdmin(admin.ModelAdmin):
-    list_display = ('user', 'amount', 'is_processed', 'created_at', 'payment_method', 'receipt')
-    search_fields = ('user__username', 'payment_method__name')
-    list_filter = ('is_processed', 'payment_method', 'created_at')
-    readonly_fields = ('amount', 'created_at', 'receipt', 'payment_method', 'user')
+    list_display = (
+        'user', 'amount', 'is_processed', 'auto_verified',
+        'transaction_id', 'created_at', 'payment_method',
+    )
+    search_fields = ('user__username', 'payment_method__name', 'transaction_id')
+    list_filter = ('is_processed', 'auto_verified', 'payment_method', 'created_at')
+    readonly_fields = (
+        'amount', 'created_at', 'receipt', 'payment_method', 'user',
+        'transaction_id', 'auto_verified', 'provider_response',
+    )
     
     def mark_as_processed(self, request, queryset):
-        updated = queryset.update(is_processed=True)
-        self.message_user(request, f'تم تعيين {updated} طلب كمعالج.', messages.SUCCESS)
+        # استخدم save() حتى يُضاف الرصيد فعلياً
+        updated = 0
+        for obj in queryset.filter(is_processed=False):
+            obj.is_processed = True
+            obj.save()
+            updated += 1
+        self.message_user(request, f'تم تعيين {updated} طلب كمعالج وإضافة الرصيد.', messages.SUCCESS)
     mark_as_processed.short_description = "تعيين كمعالج"
     
     actions = [mark_as_processed]
